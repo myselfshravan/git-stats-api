@@ -1,251 +1,221 @@
 # GitHub Stats API
 
-A Next.js 14 App Router API that provides comprehensive GitHub statistics including lifetime commit counts and detailed repository breakdowns for GitHub users.
+**One endpoint. A user's entire GitHub career in a single JSON object.**
 
-## Features
+Hit `GET /api/commits/{username}` and get back a developer's **lifetime commit
+count** — every year since they joined, summed — alongside a full repository
+breakdown (owned, original, private). It's a tiny, fast, CORS-ready Next.js 14
+edge-style API built to power a "real commit count" badge on a portfolio or
+GitHub Pages site, where GitHub's own UI only ever shows the last 12 months.
 
-- **Single Endpoint**: `GET /api/commits/{username}` returns comprehensive GitHub statistics
-- **Detailed Repository Breakdown**: Shows owned repos, original repos (non-forks), and private repos
-- **GitHub GraphQL Integration**: Fetches commits year-by-year and detailed repository statistics
-- **Smart Caching**: 24-hour in-memory cache per user to avoid rate limits
-- **CORS Support**: Ready for cross-origin requests (GitHub Pages, etc.)
-- **Error Handling**: Comprehensive error responses with appropriate HTTP status codes
-- **Vercel Ready**: Optimized for serverless deployment
-
-## API Response
-
-### Success Response
-```json
+```jsonc
+// GET /api/commits/octocat
 {
-  "commits": 1308,
+  "commits": 1308,            // lifetime, not just this year
   "total_repos": 42,
   "repos_count": {
-    "owned": 28,
-    "original": 35,
+    "owned": 28,              // you own it (not a collaboration)
+    "original": 35,           // non-forks — your actual work
     "private": 12
   }
 }
 ```
 
-**Response Fields:**
-- `commits`: Total lifetime commit count across all years
-- `total_repos`: Total repository count (public + private)
-- `repos_count.owned`: Repositories where user is the owner (excludes collaborations)
-- `repos_count.original`: Non-forked repositories (original work)  
-- `repos_count.private`: Private repositories
+- **Lifetime commits, done right** — GitHub's contribution calendar is capped at
+  a one-year window, so this walks **year-by-year from your account's creation
+  date to today** and sums every year. No undercounting.
+- **Single GraphQL round trip per concern** — account age, per-year
+  contributions, and repo stats are fetched over the GitHub GraphQL API and the
+  commit/repo queries run **in parallel** (`Promise.all`).
+- **24-hour in-memory cache** — one slow cold call per user, then instant. Keeps
+  you well under GitHub's 5000 req/hour token budget.
+- **CORS-ready** — `Access-Control-Allow-Origin: *` + an `OPTIONS` preflight
+  handler, so you can call it straight from a static site.
+- **Typed end to end** — strict TypeScript, every GraphQL shape and API response
+  modeled in `types/`.
+- **Vercel-native** — App Router route handler, `force-dynamic`, zero config to
+  deploy.
 
-### Error Response
-```json
-{
-  "error": "User not found"
-}
+## How it works
+
+```mermaid
+flowchart TD
+    A["Client<br/>GET /api/commits/{username}"] --> B{"Cached &amp; fresh?<br/>(&lt; 24h)"}
+    B -- "hit" --> H["Return cached JSON"]
+    B -- "miss" --> C["GitHubClient.getUserStats()"]
+    C --> D["getTotalCommits()"]
+    C --> E["getRepositoryStats()"]
+    D --> D1["1 . user.createdAt → start year"]
+    D1 --> D2["2 . loop year → now:<br/>sum contributionCalendar"]
+    E --> E1["repos: total / owned /<br/>original (non-fork) / private"]
+    D2 --> F["Merge results"]
+    E1 --> F
+    F --> G["Store in 24h cache"]
+    G --> H
 ```
 
-## Setup
+1. **Request** — client calls `/api/commits/{username}`.
+2. **Cache check** — if a fresh (< 24h) entry exists, it's returned immediately;
+   expired entries are evicted on read.
+3. **GitHub GraphQL** — on a miss, in parallel:
+   - **Commits**: fetch the user's `createdAt`, then loop each year from that
+     year to the current one and sum `contributionCalendar.totalContributions`.
+   - **Repos**: total (public + private), owned (`ownerAffiliations: [OWNER]`),
+     original (`isFork: false`), and private counts.
+4. **Cache & return** — the merged stats are cached for 24 hours and returned.
 
-### 1. Clone and Install
+## Tech stack
+
+| Layer      | Choice                                                        |
+| ---------- | ------------------------------------------------------------- |
+| Framework  | Next.js 14 (App Router, route handlers)                       |
+| Language   | TypeScript (strict)                                           |
+| Data       | GitHub GraphQL API v4                                         |
+| Caching    | In-process `Map` with 24h TTL                                 |
+| Tests      | Vitest                                                        |
+| Lint       | ESLint (`next/core-web-vitals`)                               |
+| Deploy     | Vercel (serverless)                                           |
+
+## Quick start
+
+### 1. Clone and install
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/myselfshravan/git-stats-api.git
 cd git-stats-api
 npm install
 ```
 
-### 2. Environment Variables
-
-Create a `.env.local` file in the root directory:
+### 2. Add a GitHub token
 
 ```bash
 cp .env.local.example .env.local
 ```
 
-Add your GitHub Personal Access Token:
-
 ```env
 GITHUB_TOKEN=your_github_personal_access_token_here
 ```
 
-#### Creating a GitHub Token
+Create the token at **GitHub → Settings → Developer settings → Personal access
+tokens → Generate new token (classic)**, with the `public_repo` scope (or `repo`
+if you want private-repo counts).
 
-1. Go to GitHub Settings → Developer settings → Personal access tokens
-2. Click "Generate new token (classic)"
-3. Give it a descriptive name like "Git Stats API"
-4. Select scopes: `public_repo` (or `repo` if you need private repo access)
-5. Click "Generate token"
-6. Copy the token and add it to your `.env.local` file
-
-### 3. Run Locally
+### 3. Run it
 
 ```bash
 npm run dev
+# → http://localhost:3000
+# try: http://localhost:3000/api/commits/octocat
 ```
 
-The API will be available at `http://localhost:3000`
+### 4. Test, lint, build
 
-Test it: `http://localhost:3000/api/commits/octocat`
-
-## Deployment
-
-### Deploy to Vercel
-
-1. **Via Vercel CLI** (recommended):
-   ```bash
-   npm i -g vercel
-   vercel
-   ```
-
-2. **Via GitHub Integration**:
-   - Push your code to GitHub
-   - Connect your repository to Vercel
-   - Add `GITHUB_TOKEN` to your Vercel environment variables
-
-3. **Environment Variables**:
-   - In your Vercel dashboard, go to Settings → Environment Variables
-   - Add: `GITHUB_TOKEN` with your GitHub token value
-
-### Manual Deploy
 ```bash
-npm run build
-npm start
+npm test     # Vitest unit tests (pure logic: formatting, cache TTL/eviction)
+npm run lint # ESLint (next/core-web-vitals)
+npm run build # production build
 ```
 
-## Usage Examples
+## API
 
-### JavaScript/Fetch
+### `GET /api/commits/{username}`
+
+**Success — `200`**
+
+```json
+{
+  "commits": 1308,
+  "total_repos": 42,
+  "repos_count": { "owned": 28, "original": 35, "private": 12 }
+}
+```
+
+| Field                   | Meaning                                              |
+| ----------------------- | ---------------------------------------------------- |
+| `commits`               | Lifetime commit count across all years               |
+| `total_repos`           | All repositories (public + private)                  |
+| `repos_count.owned`     | Repos the user owns (excludes collaborations)        |
+| `repos_count.original`  | Non-forked repositories (original work)              |
+| `repos_count.private`   | Private repositories                                 |
+
+**Errors**
+
+| Status | Body                                      | When                        |
+| ------ | ----------------------------------------- | --------------------------- |
+| `400`  | `{ "error": "Username is required" }`     | Missing username            |
+| `500`  | `{ "error": "GitHub token not configured" }` | `GITHUB_TOKEN` unset     |
+| `500`  | `{ "error": "User not found" }`           | No such GitHub user         |
+
+### `OPTIONS /api/commits/{username}`
+
+CORS preflight — returns `200` with the CORS headers.
+
+## Usage examples
+
+### Fetch
+
 ```javascript
-const response = await fetch('https://your-api.vercel.app/api/commits/octocat');
-const data = await response.json();
-console.log(`Total commits: ${data.commits}`);
-console.log(`Total repos: ${data.total_repos}`);
-console.log(`Owned: ${data.repos_count.owned}, Original: ${data.repos_count.original}, Private: ${data.repos_count.private}`);
+const res = await fetch('https://your-api.vercel.app/api/commits/octocat');
+const { commits, total_repos, repos_count } = await res.json();
+console.log(`${commits} lifetime commits across ${total_repos} repos`);
 ```
 
 ### cURL
+
 ```bash
 curl https://your-api.vercel.app/api/commits/octocat
 ```
 
-### React Component
+### React
+
 ```tsx
 import { useEffect, useState } from 'react';
 
-function GitHubStats({ username }) {
-  const [stats, setStats] = useState(null);
-  const [loading, setLoading] = useState(true);
-
+function GitHubStats({ username }: { username: string }) {
+  const [stats, setStats] = useState<any>(null);
   useEffect(() => {
     fetch(`https://your-api.vercel.app/api/commits/${username}`)
-      .then(res => res.json())
-      .then(data => {
-        setStats(data);
-        setLoading(false);
-      });
+      .then((r) => r.json())
+      .then(setStats);
   }, [username]);
-
-  if (loading) return <div>Loading...</div>;
+  if (!stats) return <div>Loading…</div>;
   return (
     <div>
-      <div>{stats.commits} commits • {stats.total_repos} repositories</div>
-      <div>
-        Owned: {stats.repos_count.owned} | 
-        Original: {stats.repos_count.original} | 
-        Private: {stats.repos_count.private}
-      </div>
+      {stats.commits} commits • {stats.total_repos} repositories
     </div>
   );
 }
 ```
 
-## Architecture
+## Deploy to Vercel
 
-```
-lib/
-├── github.ts       # GitHub GraphQL client
-├── cache.ts        # In-memory caching system  
-└── utils.ts        # Utility functions (CORS, number formatting)
-
-app/api/commits/[username]/
-└── route.ts        # Main API endpoint
-
-types/
-└── index.ts        # TypeScript type definitions
-```
-
-## How It Works
-
-1. **User Request**: Client requests `/api/commits/{username}`
-2. **Cache Check**: System checks if data is cached and fresh (< 24 hours)
-3. **GitHub Query**: If not cached, queries GitHub GraphQL API:
-   - Fetches user's account creation date
-   - Loops through each year from creation to present
-   - Sums `contributionCalendar.totalContributions` for each year
-   - Fetches detailed repository statistics:
-     - Total repositories (public + private)
-     - Owned repositories (user is owner)
-     - Original repositories (non-forks)
-     - Private repositories
-4. **Cache & Return**: Stores comprehensive stats in memory cache and returns detailed data
-
-## Rate Limits
-
-- **GitHub API**: 5000 requests/hour with personal access token
-- **Caching**: 24-hour cache per user significantly reduces API calls
-- **Optimization**: Year-by-year querying minimizes data transfer
-
-## Error Handling
-
-The API handles various error scenarios:
-
-- **Missing Username**: 400 Bad Request
-- **User Not Found**: 500 with descriptive error
-- **Invalid Token**: 500 with GitHub API error
-- **Network Issues**: 500 with connection error
-- **Rate Limiting**: 500 with GitHub rate limit error
-
-## CORS Configuration
-
-The API includes CORS headers for cross-origin requests:
-
-```javascript
-'Access-Control-Allow-Origin': '*'
-'Access-Control-Allow-Methods': 'GET, OPTIONS'
-'Access-Control-Allow-Headers': 'Content-Type'
-```
-
-Perfect for integration with GitHub Pages, portfolios, and other static sites.
-
-## Utilities
-
-### Number Formatting
-```javascript
-import { formatNumber } from './lib/utils';
-
-formatNumber(1308);     // "1.3k"
-formatNumber(2500000);  // "2.5M"
-formatNumber(42);       // "42"
-
-// Example usage with API response
-const { commits, total_repos, repos_count } = await fetch('/api/commits/username').then(r => r.json());
-console.log(`${formatNumber(commits)} commits • ${formatNumber(total_repos)} total repos`);
-console.log(`${formatNumber(repos_count.owned)} owned • ${formatNumber(repos_count.original)} original • ${formatNumber(repos_count.private)} private`);
-```
-
-## Development
-
-### Project Structure
-- Next.js 14 with App Router
-- TypeScript for type safety
-- No external dependencies beyond Next.js
-- Serverless-ready architecture
-
-### Local Development
 ```bash
-npm run dev      # Start development server
-npm run build    # Build for production
-npm run start    # Start production server
-npm run lint     # Run ESLint
+npm i -g vercel
+vercel
+```
+
+Then add `GITHUB_TOKEN` under **Settings → Environment Variables** in the Vercel
+dashboard. Or connect the GitHub repo for push-to-deploy.
+
+## Rate limits & caching
+
+- **GitHub API**: 5000 requests/hour with a personal access token.
+- **Cache**: 24-hour TTL per user — a cold call warms the cache, every call after
+  is instant and costs no GitHub quota.
+- The cache is in-process, so it resets on cold starts / redeploys (fine for this
+  use case; swap in a shared store if you need cross-instance persistence).
+
+## Project layout
+
+```
+app/api/commits/[username]/route.ts   # the API endpoint (+ OPTIONS preflight)
+lib/github.ts                         # GitHub GraphQL client
+lib/cache.ts                          # 24h in-memory cache
+lib/utils.ts                          # CORS headers, number formatting, dates
+lib/__tests__/                        # Vitest unit tests
+types/index.ts                        # TypeScript types
 ```
 
 ## License
 
-MIT License - feel free to use in your projects!
+[MIT](./LICENSE) © Shravan Revanna
